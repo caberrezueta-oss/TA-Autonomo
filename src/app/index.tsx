@@ -1,98 +1,178 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from 'expo-router';
+import * as SQLite from 'expo-sqlite';
+import { useCallback, useState } from 'react';
+import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import ReporteItem, { Reporte } from '../components/ReporteItem';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
+const CATEGORIAS = ['Basura', 'Agua', 'Aire', 'Áreas verdes'];
+
+// La base se abre y se crea la tabla una sola vez
+let conexion: Promise<SQLite.SQLiteDatabase> | null = null;
+
+function obtenerDB() {
+  if (!conexion) {
+    conexion = (async () => {
+      const db = await SQLite.openDatabaseAsync('ecoreporte.db');
+      await db.execAsync(`
+        CREATE TABLE IF NOT EXISTS reportes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          titulo TEXT NOT NULL,
+          categoria TEXT NOT NULL,
+          barrio TEXT NOT NULL DEFAULT '',
+          resuelto INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      return db;
+    })();
   }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
-  return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
+  return conexion;
 }
 
-export default function HomeScreen() {
+export default function ReportesScreen() {
+  const [reportes, setReportes] = useState<Reporte[]>([]);
+  const [titulo, setTitulo] = useState('');
+  const [categoria, setCategoria] = useState('');
+  const [barrio, setBarrio] = useState('');
+  const [error, setError] = useState('');
+
+  const cargar = useCallback(async () => {
+    try {
+      const db = await obtenerDB();
+      // Pendientes primero, y dentro de cada grupo el más nuevo arriba
+      const filas = await db.getAllAsync<Reporte>(
+        'SELECT * FROM reportes ORDER BY resuelto ASC, id DESC'
+      );
+      setReportes(filas);
+    } catch {
+      setError('No se pudieron cargar los reportes');
+    }
+  }, []);
+
+  // Se ejecuta cada vez que se entra a la pestaña
+  useFocusEffect(
+    useCallback(() => {
+      cargar();
+      AsyncStorage.getItem('perfil')
+        .then((texto) => setBarrio(texto ? JSON.parse(texto).barrio : ''))
+        .catch(() => setError('No se pudo leer el perfil'));
+    }, [cargar])
+  );
+
+  async function agregar() {
+    setError('');
+    if (titulo.trim().length < 5) {
+      setError('El título debe tener mínimo 5 caracteres');
+      return;
+    }
+    if (!categoria) {
+      setError('Elige una categoría');
+      return;
+    }
+    try {
+      const db = await obtenerDB();
+      // Los ? evitan la inyección SQL: el texto se guarda como texto
+      await db.runAsync(
+        'INSERT INTO reportes (titulo, categoria, barrio) VALUES (?, ?, ?)',
+        [titulo.trim(), categoria, barrio.trim()]
+      );
+      setTitulo('');
+      setCategoria('');
+      await cargar();
+    } catch {
+      setError('No se pudo guardar el reporte');
+    }
+  }
+
+  async function resolver(reporte: Reporte) {
+    try {
+      const db = await obtenerDB();
+      await db.runAsync('UPDATE reportes SET resuelto = ? WHERE id = ?', [
+        reporte.resuelto ? 0 : 1,
+        reporte.id,
+      ]);
+      await cargar();
+    } catch {
+      setError('No se pudo actualizar el reporte');
+    }
+  }
+
+  function eliminar(reporte: Reporte) {
+    Alert.alert('Eliminar reporte', `¿Eliminar "${reporte.titulo}"?`, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Eliminar',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            const db = await obtenerDB();
+            await db.runAsync('DELETE FROM reportes WHERE id = ?', [reporte.id]);
+            await cargar();
+          } catch {
+            setError('No se pudo eliminar el reporte');
+          }
+        },
+      },
+    ]);
+  }
+
+  const pendientes = reportes.filter((r) => !r.resuelto).length;
+
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
-
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
-
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
-
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+    <SafeAreaView style={styles.pantalla}>
+      <FlatList
+        data={reportes}
+        keyExtractor={(r) => String(r.id)}
+        contentContainerStyle={styles.contenido}
+        keyboardShouldPersistTaps="handled"
+        renderItem={({ item }) => (
+          <ReporteItem reporte={item} onResolver={resolver} onEliminar={eliminar} />
+        )}
+        ListEmptyComponent={<Text style={styles.vacio}>La lista está vacía</Text>}
+        ListHeaderComponent={
+          <View style={styles.formulario}>
+            <Text style={styles.encabezado}>EcoReporte</Text>
+            <Text style={styles.contador}>
+              {reportes.length} reportes · {pendientes} pendientes
+            </Text>
+            <TextInput style={styles.input} placeholder="Título del reporte" placeholderTextColor="#64748b"
+              value={titulo} onChangeText={setTitulo} />
+            <TextInput style={styles.input} placeholder="Barrio" placeholderTextColor="#64748b"
+              value={barrio} onChangeText={setBarrio} />
+            <View style={styles.chips}>
+              {CATEGORIAS.map((c) => (
+                <Pressable key={c} style={[styles.chip, categoria === c && styles.chipActivo]}
+                  onPress={() => setCategoria(c)}>
+                  <Text style={categoria === c ? styles.textoBoton : styles.textoChip}>{c}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <Pressable style={styles.boton} onPress={agregar}>
+              <Text style={styles.textoBoton}>Agregar reporte</Text>
+            </Pressable>
+          </View>
+        }
+      />
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
+  pantalla: { flex: 1, backgroundColor: '#fff' },
+  contenido: { padding: 16, paddingBottom: 100 },
+  formulario: { gap: 10, marginBottom: 16 },
+  encabezado: { fontSize: 24, fontWeight: 'bold', color: '#0f172a' },
+  contador: { color: '#64748b' },
+  input: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 12, color: '#0f172a' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { borderWidth: 1, borderColor: '#16a34a', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6 },
+  chipActivo: { backgroundColor: '#16a34a' },
+  textoChip: { color: '#16a34a' },
+  error: { color: '#dc2626' },
+  boton: { backgroundColor: '#16a34a', padding: 14, borderRadius: 8, alignItems: 'center' },
+  textoBoton: { color: '#fff', fontWeight: 'bold' },
+  vacio: { textAlign: 'center', color: '#64748b', marginTop: 24 },
 });
