@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 export type Reporte = {
   id: number;
@@ -16,20 +16,44 @@ type Props = {
 
 export default function ReporteItem({ reporte, onResolver, onEliminar }: Props) {
   const hecho = reporte.resuelto === 1;
+  const etiquetaCategoria = reporte.categoria;
+
+  function confirmarEliminar() {
+    Alert.alert(
+      'Eliminar reporte',
+      `¿Seguro que deseas eliminar "${reporte.titulo}"?`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: () => onEliminar(reporte),
+        },
+      ]
+    );
+  }
 
   return (
     <View style={styles.card}>
       <View style={styles.info}>
         <Text style={[styles.titulo, hecho && styles.tachado]}>{reporte.titulo}</Text>
         <Text style={styles.detalle}>
-          {reporte.categoria}
+          {etiquetaCategoria}
           {reporte.barrio ? ` · ${reporte.barrio}` : ''}
         </Text>
       </View>
-      <Pressable style={[styles.boton, styles.ok]} onPress={() => onResolver(reporte)}>
+
+      <Pressable
+        style={[styles.boton, styles.ok]}
+        onPress={() => onResolver(reporte)}
+      >
         <Text style={styles.icono}>✓</Text>
       </Pressable>
-      <Pressable style={[styles.boton, styles.borrar]} onPress={() => onEliminar(reporte)}>
+
+      <Pressable
+        style={[styles.boton, styles.borrar]}
+        onPress={confirmarEliminar}
+      >
         <Text style={styles.icono}>✕</Text>
       </Pressable>
     </View>
